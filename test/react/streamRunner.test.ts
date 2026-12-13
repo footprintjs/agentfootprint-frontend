@@ -21,6 +21,7 @@ describe('agent token bridge', () => {
     const detach = vi.fn();
     const resume = vi.fn(async () => 'done');
     const bridge = streamRunner({
+      abandonPause: async () => undefined,
       on: () => detach,
       run: async () => ({
         paused: true,
@@ -46,6 +47,7 @@ describe('agent token bridge', () => {
     const detach = vi.fn();
     let publish: Parameters<TokenRunner<unknown>['on']>[1];
     const bridge = streamRunner({
+      abandonPause: async () => undefined,
       on: (_, listener) => {
         publish = listener;
         return detach;
@@ -66,6 +68,7 @@ describe('agent token bridge', () => {
   it('prevents overlapping reads and removes the listener when a run fails', async () => {
     const detach = vi.fn();
     const bridge = streamRunner({
+      abandonPause: async () => undefined,
       on: () => detach,
       run: async () => {
         throw Error('refused');
@@ -77,11 +80,63 @@ describe('agent token bridge', () => {
     await expect(first).rejects.toThrow('refused');
     expect(detach).toHaveBeenCalledOnce();
   });
+
+  it('releases a late question when the active signal was cancelled', async () => {
+    const controller = new AbortController();
+    const abandonPause = vi.fn(async () => undefined);
+    const bridge = streamRunner({
+      abandonPause,
+      on: () => () => {},
+      run: async () => {
+        controller.abort();
+        return { paused: true, checkpoint: {}, pauseData: {} };
+      },
+      resume: async () => 'unused',
+    });
+    await expect(bridge.run('ask', { signal: controller.signal })).rejects.toThrow();
+    expect(abandonPause).toHaveBeenCalledOnce();
+    await expect(bridge.resume!('old')).rejects.toThrow('No turn');
+  });
+
+  it('ignores a retained listener from an earlier turn during later work', async () => {
+    const sinks: Array<Parameters<TokenRunner<unknown>['on']>[1]> = [];
+    const onEvent = vi.fn();
+    const bridge = streamRunner({
+      abandonPause: async () => undefined,
+      on: (_, listener) => {
+        sinks.push(listener);
+        return () => {};
+      },
+      run: async (text) => {
+        for (const send of sinks) send({ payload: { content: text } });
+        return text;
+      },
+      resume: async () => 'unused',
+    });
+    await bridge.run('first', { onEvent });
+    await bridge.run('second', { onEvent });
+    expect(onEvent.mock.calls.map(([event]) => event.content)).toEqual(['first', 'second']);
+  });
+
+  it('does not replay an answer after native resume starts and fails', async () => {
+    const resume = vi.fn(async () => { throw Error('later failure'); });
+    const bridge = streamRunner({
+      abandonPause: async () => undefined,
+      on: () => () => {},
+      run: async () => ({ paused: true, checkpoint: {}, pauseData: {} }),
+      resume,
+    });
+    await bridge.run('start');
+    await expect(bridge.resume!('yes')).rejects.toThrow('later failure');
+    await expect(bridge.resume!('yes')).rejects.toThrow('No turn');
+    expect(resume).toHaveBeenCalledOnce();
+  });
 });
 
 it('does not let a reset conversation answer an earlier checkpoint', async () => {
   const resume = vi.fn(async () => 'unexpected');
   const bridge = streamRunner({
+    abandonPause: async () => undefined,
     on: () => () => {},
     run: async () => ({ paused: true, checkpoint: {}, pauseData: null }),
     resume,

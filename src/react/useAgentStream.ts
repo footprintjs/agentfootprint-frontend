@@ -48,8 +48,10 @@ export interface StreamableRunner {
     },
   ): Promise<unknown>;
   resume?(input: unknown, options?: { signal?: AbortSignal; onEvent?: (event: AgentStreamEvent) => void }): Promise<unknown>;
-  /** Forget any pending native checkpoint when the hook is reset. */
-  clearPending?(): void;
+  /** Leave the active question visible until an answer or an explicit reset. */
+  awaitingInput?(): boolean;
+  /** Drop the question and release resources owned by the paused turn. */
+  clearPending?(): void | Promise<void>;
   getNarrative?(): string[];
   getNarrativeEntries?(): unknown[];
   getSnapshot?(options?: { redact?: boolean }): unknown;
@@ -96,7 +98,7 @@ export interface UseAgentStreamOptions {
 }
 
 export interface UseAgentStreamReturn {
-  /** Send a user message. Idempotent while a turn is running (second call is a no-op). */
+  /** A second message is ignored during a turn or while the native agent awaits an answer. */
   readonly send: (message: string) => Promise<void>;
   /** Resume a paused turn with the human's input. */
   readonly resume: (input: unknown) => Promise<void>;
@@ -243,7 +245,9 @@ export function useAgentStream(
   );
 
   const send = useCallback(
-    (message: string) => dispatch(options => runner!.run(message, options)),
+    (message: string) => runner?.awaitingInput?.()
+      ? Promise.resolve()
+      : dispatch(options => runner!.run(message, options)),
     [runner, dispatch],
   );
 
@@ -264,8 +268,7 @@ export function useAgentStream(
   }, []);
 
   const reset = useCallback(() => {
-    generation.current++;
-    runner?.clearPending?.();
+    const issued = ++generation.current;
     abortRef.current?.abort();
     inFlightRef.current = false;
     abortRef.current = null;
@@ -275,6 +278,11 @@ export function useAgentStream(
     setLastResult(null);
     setPauseQuestion(null);
     setError(null);
+    runner?.clearPending?.()?.catch((err: unknown) => {
+      if (generation.current !== issued) return;
+      setError(err instanceof Error ? err : new Error(String(err)));
+      setStatus('error');
+    });
   }, [runner]);
 
   return {

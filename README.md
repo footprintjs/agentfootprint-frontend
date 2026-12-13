@@ -22,9 +22,11 @@ npm install agentfootprint-frontend agentfootprint react
 ## React — `useAgentStream()`
 
 Use `streamRunner(agent)` with the event dispatcher and string results in the current agent.
-The adapter forwards only token events during a run or resume. It keeps the checkpoint in memory
-until the next run, reset or resume. Give each conversation a dedicated agent and remount the
-component when changing conversations. Keep model credentials on your server.
+The adapter forwards only token events during a run or resume. It keeps the checkpoint
+in memory while a question is open. Sending another message leaves the question
+visible. Answer it with `resume(input)` or explicitly discard it with `reset()`.
+Give each conversation a dedicated agent and remount the component when changing
+conversations. Keep model credentials on your server.
 Older callback runners returning `{ content }` can still be passed directly.
 Use Node 22 or later to develop against the current agent.
 
@@ -49,7 +51,7 @@ export function Chat() {
       {status === 'error' && <div className="error">{error?.message}</div>}
       <input
         onKeyDown={(e) => e.key === 'Enter' && send(e.currentTarget.value)}
-        disabled={status === 'running'}
+        disabled={status === 'running' || status === 'paused'}
       />
     </div>
   );
@@ -71,20 +73,21 @@ export function Chat() {
 
 | Fn | Does |
 |---|---|
-| `send(message)` | Start a new turn. No-op if one is already in flight. |
+| `send(message)` | Start a new turn. Ignore another send while busy or awaiting native input. |
 | `resume(input)` | Continue a paused turn with human input. |
 | `cancel()` | Abort the in-flight turn via `AbortSignal`. |
-| `reset()` | Full state reset — use when switching conversations. |
+| `reset()` | Clear local state and discard the native question. The next send waits for cleanup. |
 
 ### Integration with `exportTrace`
 
-`lastResult` already contains the captured narrative + snapshot + spec. To ship to a viewer / support tool:
+Use this example only with a runner that supplies a verified redacted snapshot
+and narrative. The token adapter does not collect these fields.
 
 ```tsx
 const { lastResult } = useAgentStream(runner);
 
 const onCopyTrace = () => {
-  if (!lastResult) return;
+  if (!lastResult?.snapshot) return;
   const trace = {
     schemaVersion: 1 as const,
     exportedAt: new Date().toISOString(),
@@ -101,6 +104,13 @@ const onCopyTrace = () => {
 Paste into [`<TraceViewer />`](https://www.npmjs.com/package/footprint-explainable-ui) from `footprint-explainable-ui` to render the full Behind-the-Scenes view.
 
 ## Pause / resume pattern
+
+With the native adapter, reset calls `agent.abandonPause()` after the
+active turn settles. A cleanup failure appears in `error`. If the signal is
+already aborted before resume, the checkpoint stays available. Once the
+adapter hands an answer to the agent, it will never replay it automatically.
+If that call fails, reset before starting over. The agent may have already
+accepted the answer.
 
 ```tsx
 const { send, resume, pauseQuestion, status } = useAgentStream(runner);

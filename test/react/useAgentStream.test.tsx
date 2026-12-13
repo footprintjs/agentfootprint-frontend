@@ -253,6 +253,29 @@ describe('useAgentStream — scenario', () => {
     expect(result.current.streaming).toBe('');
     expect(result.current.events).toEqual([]);
   });
+
+  it('leaves the answer controls visible when send is pressed instead of resume', async () => {
+    const runner = makeMockRunner({ paused: true, pauseQuestion: 'Continue?' });
+    runner.awaitingInput = () => runner.runCalls > 0 && runner.resumeCalls === 0;
+    const { result } = renderHook(() => useAgentStream(runner));
+    await act(async () => { await result.current.send('start'); });
+    await act(async () => { await result.current.send('fresh'); });
+    expect(runner.runCalls).toBe(1);
+    expect(result.current.status).toBe('paused');
+    expect(result.current.pauseQuestion).toBe('Continue?');
+    await act(async () => { await result.current.resume('yes'); });
+    expect(result.current.lastResult?.content).toBe('resumed');
+  });
+
+  it('surfaces a failure to release the paused native turn', async () => {
+    const runner = makeMockRunner({ paused: true });
+    runner.clearPending = async () => { throw Error('cleanup failed'); };
+    const { result } = renderHook(() => useAgentStream(runner));
+    await act(async () => { await result.current.send('start'); });
+    await act(async () => { result.current.reset(); });
+    expect(result.current.status).toBe('error');
+    expect(result.current.error?.message).toBe('cleanup failed');
+  });
 });
 
 // ── Property ────────────────────────────────────────────────
