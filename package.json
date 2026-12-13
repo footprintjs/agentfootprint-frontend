@@ -30,7 +30,7 @@
     "watch": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest --watch",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck test/react/agent.types.ts",
     "format:fix": "prettier --write 'src/**/*.{ts,tsx}' 'test/**/*.{ts,tsx}'"
   },
   "files": [
@@ -55,7 +55,7 @@
   },
   "sideEffects": false,
   "peerDependencies": {
-    "agentfootprint": ">=1.10.0",
+    "agentfootprint": ">=1.10.0 || 21.0.0-rc.0",
     "react": ">=18.0.0"
   },
   "peerDependenciesMeta": {
@@ -66,13 +66,15 @@
   "devDependencies": {
     "@testing-library/react": "^16.1.0",
     "@types/react": "^19.0.0",
-    "agentfootprint": "^1.10.0",
+    "agentfootprint": "21.0.0-rc.0",
     "jsdom": "^25.0.0",
     "prettier": "^3.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tsup": "^8.0.0",
     "typescript": "~5.4.5",
-    "vitest": "^2.0.0"
+    "vitest": "^2.0.0",
+    "footprintjs": "14.11.0",
+    "foottrace": "3.3.1"
   }
 }

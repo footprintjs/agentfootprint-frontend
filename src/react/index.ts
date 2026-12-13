@@ -5,9 +5,6 @@
  * Entry point:
  *   import { useAgentStream } from 'agentfootprint-frontend/react';
  *
- * The same package ships `/vue`, `/angular`, `/nextjs` subpaths (each
- * independently tree-shakeable) so consumers install one dependency and
- * import only what their stack needs.
  */
 
 export { useAgentStream } from './useAgentStream';
@@ -19,3 +16,6 @@ export type {
   UseAgentStreamOptions,
   UseAgentStreamReturn,
 } from './useAgentStream';
+
+export type { AgentStreamEvent } from './events';
+export { streamRunner, type TokenRunner } from './streamRunner';

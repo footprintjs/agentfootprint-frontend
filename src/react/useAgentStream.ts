@@ -20,8 +20,8 @@
  * ```tsx
  * import { useAgentStream } from 'agentfootprint-frontend/react';
  *
- * function Chat({ agent }) {
- *   const { send, streaming, status, lastResult } = useAgentStream(agent);
+ * function Chat({ runner }) {
+ *   const { send, streaming, status, lastResult } = useAgentStream(runner);
  *
  *   return (
  *     <>
@@ -35,7 +35,7 @@
  * ```
  */
 import { useCallback, useRef, useState } from 'react';
-import type { AgentStreamEvent } from 'agentfootprint';
+import type { AgentStreamEvent } from './events';
 
 /** Minimum shape from agentfootprint — duck-typed so we don't force an install. */
 export interface StreamableRunner {
@@ -47,7 +47,9 @@ export interface StreamableRunner {
       onEvent?: (event: AgentStreamEvent) => void;
     },
   ): Promise<unknown>;
-  resume?(input: unknown): Promise<unknown>;
+  resume?(input: unknown, options?: { signal?: AbortSignal; onEvent?: (event: AgentStreamEvent) => void }): Promise<unknown>;
+  /** Forget any pending native checkpoint when the hook is reset. */
+  clearPending?(): void;
   getNarrative?(): string[];
   getNarrativeEntries?(): unknown[];
   getSnapshot?(options?: { redact?: boolean }): unknown;
@@ -164,6 +166,7 @@ export function useAgentStream(
 
   // refs so callers don't need to memoize options; values used inside async
   // closures are always the latest without re-creating the callbacks.
+  const generation = useRef(0);
   const inFlightRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const optsRef = useRef(options);
@@ -180,6 +183,7 @@ export function useAgentStream(
 
       inFlightRef.current = true;
       const startMs = Date.now();
+      const issued = generation.current;
 
       setStreaming('');
       setEvents([]);
@@ -189,6 +193,7 @@ export function useAgentStream(
 
       try {
         const result = (await operation()) as AgentTurnResult;
+        if (generation.current !== issued) return;
         const durationMs = Date.now() - startMs;
         const captured = captureTurn(
           runner,
@@ -204,42 +209,42 @@ export function useAgentStream(
           setStatus('done');
         }
       } catch (err) {
+        if (generation.current !== issued) return;
         setError(err instanceof Error ? err : new Error(String(err)));
         setStatus('error');
       } finally {
-        inFlightRef.current = false;
-        abortRef.current = null;
-        // Clear the streaming buffer — the final content lives in
-        // lastResult.content, and leaving partial tokens behind would
-        // confuse UIs that render both. Events persist until the next
-        // send() (cleared at the top of runTurn).
-        setStreaming('');
+        if (generation.current === issued) {
+          inFlightRef.current = false;
+          abortRef.current = null;
+          // A retired request must not clear the next turn.
+          setStreaming('');
+        }
       }
     },
     [runner],
   );
 
-  const send = useCallback(
-    (message: string) => {
-      const controller = new AbortController();
-      abortRef.current = controller;
-      return runTurn(() =>
-        runner!.run(message, {
+  const dispatch = useCallback(
+    (invoke: (options: NonNullable<Parameters<StreamableRunner['run']>[1]>) => Promise<unknown>) =>
+      runTurn(() => {
+        const controller = new AbortController();
+        abortRef.current = controller;
+        return invoke({
           signal: controller.signal,
-          onEvent: (e) => {
-            // Per-turn events accumulator + streaming token buffer.
-            // Call the optional user handler after our state updates so
-            // user code observes the same events we expose.
-            if (e.type === 'token') {
-              setStreaming((prev) => prev + e.content);
-            }
-            setEvents((prev) => [...prev, e]);
-            optsRef.current?.onEvent?.(e);
+          onEvent: (event) => {
+            if (controller.signal.aborted) return;
+            if (event.type === 'token') setStreaming((prev) => prev + event.content);
+            setEvents((prev) => [...prev, event]);
+            optsRef.current?.onEvent?.(event);
           },
-        }),
-      );
-    },
-    [runner, runTurn],
+        });
+      }),
+    [runTurn],
+  );
+
+  const send = useCallback(
+    (message: string) => dispatch(options => runner!.run(message, options)),
+    [runner, dispatch],
   );
 
   const resume = useCallback(
@@ -249,9 +254,9 @@ export function useAgentStream(
         setStatus('error');
         return Promise.resolve();
       }
-      return runTurn(() => runner.resume!(input));
+      return dispatch(options => runner.resume!(input, options));
     },
-    [runner, runTurn],
+    [runner, dispatch],
   );
 
   const cancel = useCallback(() => {
@@ -259,6 +264,8 @@ export function useAgentStream(
   }, []);
 
   const reset = useCallback(() => {
+    generation.current++;
+    runner?.clearPending?.();
     abortRef.current?.abort();
     inFlightRef.current = false;
     abortRef.current = null;
@@ -268,7 +275,7 @@ export function useAgentStream(
     setLastResult(null);
     setPauseQuestion(null);
     setError(null);
-  }, []);
+  }, [runner]);
 
   return {
     send,

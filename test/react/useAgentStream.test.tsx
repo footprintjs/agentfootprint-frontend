@@ -10,7 +10,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import type { AgentStreamEvent } from 'agentfootprint';
+import type { AgentStreamEvent } from '../../src/react/events';
 import { useAgentStream, type StreamableRunner } from '../../src/react/useAgentStream';
 
 // ── Fixture ─────────────────────────────────────────────────
@@ -288,4 +288,21 @@ describe('useAgentStream — security', () => {
     // Either error status or done — but never hang
     expect(['error', 'done']).toContain(result.current.status);
   });
+});
+
+it('leaves the new turn intact when an old run settles after reset', async () => {
+  const finish: Array<(answer: {content: string}) => void> = [];
+  const runner: StreamableRunner = {
+    run: () => new Promise(resolve => finish.push(resolve)),
+  };
+  const { result } = renderHook(() => useAgentStream(runner));
+  let first!: Promise<void>, second!: Promise<void>;
+  act(() => { first = result.current.send('old'); });
+  act(() => { result.current.reset(); });
+  act(() => { second = result.current.send('new'); });
+  await act(async () => { finish[0]!({ content: 'stale' }); await first; });
+  expect(result.current.status).toBe('running');
+  expect(result.current.lastResult).toBeNull();
+  await act(async () => { finish[1]!({ content: 'current' }); await second; });
+  expect(result.current.lastResult?.content).toBe('current');
 });

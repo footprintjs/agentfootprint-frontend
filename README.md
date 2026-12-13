@@ -21,18 +21,26 @@ npm install agentfootprint-frontend agentfootprint react
 
 ## React — `useAgentStream()`
 
+Use `streamRunner(agent)` with the event dispatcher and string results in the current agent.
+The adapter forwards only token events during a run or resume. It keeps the checkpoint in memory
+until the next run, reset or resume. Give each conversation a dedicated agent and remount the
+component when changing conversations. Keep model credentials on your server.
+Older callback runners returning `{ content }` can still be passed directly.
+Use Node 22 or later to develop against the current agent.
+
 ```tsx
-import { useAgentStream } from 'agentfootprint-frontend/react';
-import { Agent, anthropic } from 'agentfootprint';
+import { streamRunner, useAgentStream } from 'agentfootprint-frontend/react';
+import { Agent } from 'agentfootprint';
+import { mock } from 'agentfootprint/providers';
 import { useMemo } from 'react';
 
-const agent = Agent.create({ provider: anthropic('claude-sonnet-4') })
-  .system('You are a helpful assistant.')
-  .streaming(true)
-  .build();
-
 export function Chat() {
-  const { send, streaming, lastResult, status, error } = useAgentStream(agent);
+  // One dedicated runner per conversation. This offline example provides one reply.
+  const runner = useMemo(() => streamRunner(Agent.create({
+    provider: mock({ replies: ['Hello'] }),
+    model: 'example',
+  }).build()), []);
+  const { send, streaming, lastResult, status, error } = useAgentStream(runner);
 
   return (
     <div>
@@ -73,7 +81,7 @@ export function Chat() {
 `lastResult` already contains the captured narrative + snapshot + spec. To ship to a viewer / support tool:
 
 ```tsx
-const { lastResult } = useAgentStream(agent);
+const { lastResult } = useAgentStream(runner);
 
 const onCopyTrace = () => {
   if (!lastResult) return;
@@ -95,7 +103,7 @@ Paste into [`<TraceViewer />`](https://www.npmjs.com/package/footprint-explainab
 ## Pause / resume pattern
 
 ```tsx
-const { send, resume, pauseQuestion, status } = useAgentStream(agent);
+const { send, resume, pauseQuestion, status } = useAgentStream(runner);
 
 {status === 'paused' && (
   <div>
@@ -121,7 +129,7 @@ interface StreamableRunner {
 }
 ```
 
-Duck-typed on purpose — a hand-rolled runner works the same as `Agent.create(...).build()`.
+The hook uses this structural contract. The native adapter supplies token events and final content. Optional narrative and snapshot fields require a runner that supplies them.
 
 ## License
 
