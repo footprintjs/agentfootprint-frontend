@@ -96,17 +96,19 @@ jobs:
           DIGEST: ${{ needs.verify.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           test "$GITHUB_REF" = "refs/tags/$TAG"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
-          [[ "$DIGEST" =~ ^[a-f0-9]{128}$ ]]
+          [[ "$DIGEST" =~ ^[a-f0-9]{128}$ ]] || exit 1
           echo "$DIGEST  artifact/package.tgz" | sha512sum -c -
           tar -xOf artifact/package.tgz package/package.json |
             jq -e --arg version "${TAG#v}" '.name == "agentfootprint-frontend" and .version == $version'
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
       - name: Publish once with npm trusted publishing and verify the public bytes
         run: |
+          set -euo pipefail
           registry=https://registry.npmjs.org
           package=agentfootprint-frontend
           status=$(curl -sS -o /dev/null -w '%{http_code}' "$registry/$package/$VERSION")
