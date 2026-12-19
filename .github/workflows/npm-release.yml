@@ -1,0 +1,125 @@
+name: React package
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Test and pack on Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.16.0', '24.21.0']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --strict-peer-deps --no-fund --no-audit
+      - run: npm ci --prefix test/consumer --ignore-scripts --strict-peer-deps --no-fund --no-audit
+      - run: npm run typecheck
+      - run: npm test -- --maxWorkers=2 --minWorkers=1
+      - run: npm run build
+      - run: npm run check:package
+      - name: Record the tested archive
+        run: |
+          mkdir artifact
+          mv "agentfootprint-frontend-$(node -p "require('./package.json').version").tgz" artifact/package.tgz
+          cd artifact
+          sha512sum package.tgz > package.sha512
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-${{ matrix.node }}
+          path: artifact/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  verify:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      digest: ${{ steps.compare.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tested-*
+      - id: compare
+        name: Compare the two independent builds
+        run: |
+          for dir in tested-22.16.0 tested-24.21.0; do
+            (cd "$dir" && sha512sum -c package.sha512)
+          done
+          cmp tested-22.16.0/package.tgz tested-24.21.0/package.tgz
+          echo "digest=$(sha512sum tested-24.21.0/package.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: verify
+    if: >-
+      github.repository == 'footprintjs/agentfootprint-frontend' &&
+      github.event_name == 'release' &&
+      !github.event.release.prerelease &&
+      !github.event.release.draft
+    concurrency: agentfootprint-frontend-npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Never check out or execute project code with publishing privileges.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.21.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tested-24.21.0
+          path: artifact
+      - name: Require a stable release of the current main commit
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          test "$GITHUB_REF" = "refs/tags/$TAG"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          [[ "$DIGEST" =~ ^[a-f0-9]{128}$ ]] || exit 1
+          echo "$DIGEST  artifact/package.tgz" | sha512sum -c -
+          tar -xOf artifact/package.tgz package/package.json |
+            jq -e --arg version "${TAG#v}" '.name == "agentfootprint-frontend" and .version == $version'
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Publish once with npm trusted publishing and verify the public bytes
+        run: |
+          set -euo pipefail
+          registry=https://registry.npmjs.org
+          package=agentfootprint-frontend
+          status=$(curl -sS -o /dev/null -w '%{http_code}' "$registry/$package/$VERSION")
+          case "$status" in
+            404) npm publish ./artifact/package.tgz --ignore-scripts --provenance --access public --registry="$registry" ;;
+            200) echo "Already published, verifying the existing package" ;;
+            *) echo "Registry returned HTTP $status" >&2; exit 1 ;;
+          esac
+          curl -fsS --retry 6 --retry-all-errors --retry-delay 5 "$registry/$package/$VERSION" > public.json
+          url="$registry/$package/-/$package-$VERSION.tgz"
+          test "$(jq -r .dist.tarball public.json)" = "$url"
+          test "$(jq -r .dist.integrity public.json)" = "sha512-$(openssl dgst -sha512 -binary artifact/package.tgz | openssl base64 -A)"
+          curl -fsS --retry 6 --retry-all-errors --retry-delay 5 "$url" -o public.tgz
+          cmp artifact/package.tgz public.tgz

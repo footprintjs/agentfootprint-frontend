@@ -8,10 +8,9 @@
  *
  * Uses a mock `StreamableRunner` — no network, deterministic, fast.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import type { AgentStreamEvent } from 'agentfootprint';
-import { useAgentStream, type StreamableRunner } from '../../src/react/useAgentStream';
+import { useAgentStream, type AgentStreamEvent, type StreamableRunner } from '../../src/react';
 
 // ── Fixture ─────────────────────────────────────────────────
 
@@ -61,7 +60,7 @@ function makeMockRunner(options?: {
       _redacted: redact,
     }),
   };
-  return runner as unknown as StreamableRunner & { runCalls: number; resumeCalls: number };
+  return runner;
 }
 
 // ── Unit ────────────────────────────────────────────────────
@@ -103,6 +102,51 @@ describe('useAgentStream — unit', () => {
     expect(types).toContain('turn_end');
   });
 
+  it('preserves AgentRunner 1.10 callbacks in order and streams only token content', async () => {
+    expectTypeOf<Extract<AgentStreamEvent, { type: 'token' }>>()
+      .toEqualTypeOf<{ type: 'token'; content: string }>();
+    expectTypeOf<Extract<AgentStreamEvent, { type: 'error' }>['phase']>()
+      .toEqualTypeOf<'prompt' | 'llm' | 'tool' | 'message'>();
+    const events: AgentStreamEvent[] = [
+      { type: 'turn_start', userMessage: 'hi' },
+      { type: 'llm_start', iteration: 1 },
+      { type: 'thinking', content: 'private' },
+      { type: 'token', content: 'Hel' },
+      { type: 'token', content: 'lo' },
+      { type: 'llm_end', iteration: 1, content: 'Hello', toolCallCount: 1, latencyMs: 8 },
+      { type: 'tool_start', toolName: 'lookup', toolCallId: 'a', args: {} },
+      { type: 'tool_end', toolName: 'lookup', toolCallId: 'a', result: 'failed', error: true, latencyMs: 2 },
+      { type: 'error', phase: 'tool', message: 'lookup failed' },
+      { type: 'turn_end', content: 'Hello', iterations: 1, reason: 'maxIterations' },
+    ];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const runner: StreamableRunner = {
+      async run(_input, options) {
+        for (const event of events) options?.onEvent?.(event);
+        await pending;
+        return { content: 'Hello' };
+      },
+    };
+    const received: AgentStreamEvent[] = [];
+    const { result } = renderHook(() => useAgentStream(runner, { onEvent: (e) => received.push(e) }));
+    let turn!: Promise<void>;
+    act(() => {
+      turn = result.current.send('hi');
+    });
+    expect(result.current.streaming).toBe('Hello');
+    expect(result.current.events).toEqual(events);
+    expect(received).toEqual(events);
+    await act(async () => {
+      finish();
+      await turn;
+    });
+    expect(result.current.streaming).toBe('');
+    expect(result.current.lastResult?.content).toBe('Hello');
+  });
+
   it('passes redactSnapshot: true by default to runner.getSnapshot', async () => {
     const runner = makeMockRunner();
     const getSnapshotSpy = vi.spyOn(runner, 'getSnapshot');
@@ -131,6 +175,16 @@ describe('useAgentStream — unit', () => {
 // ── Boundary ────────────────────────────────────────────────
 
 describe('useAgentStream — boundary', () => {
+  it('reports an unadapted string result instead of completing with undefined content', async () => {
+    const { result } = renderHook(() => useAgentStream({ run: async () => 'bare reply' }));
+    await act(async () => {
+      await result.current.send('hi');
+    });
+    expect(result.current.status).toBe('error');
+    expect(result.current.error?.message).toContain('StreamableRunner');
+    expect(result.current.lastResult).toBeNull();
+  });
+
   it('surfaces errors from the runner', async () => {
     const runner = makeMockRunner({ throwError: 'provider down' });
     const { result } = renderHook(() => useAgentStream(runner));
@@ -253,6 +307,29 @@ describe('useAgentStream — scenario', () => {
     expect(result.current.streaming).toBe('');
     expect(result.current.events).toEqual([]);
   });
+
+  it('leaves the answer controls visible when send is pressed instead of resume', async () => {
+    const runner = makeMockRunner({ paused: true, pauseQuestion: 'Continue?' });
+    runner.awaitingInput = () => runner.runCalls > 0 && runner.resumeCalls === 0;
+    const { result } = renderHook(() => useAgentStream(runner));
+    await act(async () => { await result.current.send('start'); });
+    await act(async () => { await result.current.send('fresh'); });
+    expect(runner.runCalls).toBe(1);
+    expect(result.current.status).toBe('paused');
+    expect(result.current.pauseQuestion).toBe('Continue?');
+    await act(async () => { await result.current.resume('yes'); });
+    expect(result.current.lastResult?.content).toBe('resumed');
+  });
+
+  it('surfaces a failure to release the paused native turn', async () => {
+    const runner = makeMockRunner({ paused: true });
+    runner.clearPending = async () => { throw Error('cleanup failed'); };
+    const { result } = renderHook(() => useAgentStream(runner));
+    await act(async () => { await result.current.send('start'); });
+    await act(async () => { result.current.reset(); });
+    expect(result.current.status).toBe('error');
+    expect(result.current.error?.message).toBe('cleanup failed');
+  });
 });
 
 // ── Property ────────────────────────────────────────────────
@@ -288,4 +365,21 @@ describe('useAgentStream — security', () => {
     // Either error status or done — but never hang
     expect(['error', 'done']).toContain(result.current.status);
   });
+});
+
+it('leaves the new turn intact when an old run settles after reset', async () => {
+  const finish: Array<(answer: {content: string}) => void> = [];
+  const runner: StreamableRunner = {
+    run: () => new Promise(resolve => finish.push(resolve)),
+  };
+  const { result } = renderHook(() => useAgentStream(runner));
+  let first!: Promise<void>, second!: Promise<void>;
+  act(() => { first = result.current.send('old'); });
+  act(() => { result.current.reset(); });
+  act(() => { second = result.current.send('new'); });
+  await act(async () => { finish[0]!({ content: 'stale' }); await first; });
+  expect(result.current.status).toBe('running');
+  expect(result.current.lastResult).toBeNull();
+  await act(async () => { finish[1]!({ content: 'current' }); await second; });
+  expect(result.current.lastResult?.content).toBe('current');
 });

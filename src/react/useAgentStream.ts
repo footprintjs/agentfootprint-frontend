@@ -20,8 +20,8 @@
  * ```tsx
  * import { useAgentStream } from 'agentfootprint-frontend/react';
  *
- * function Chat({ agent }) {
- *   const { send, streaming, status, lastResult } = useAgentStream(agent);
+ * function Chat({ runner }) {
+ *   const { send, streaming, status, lastResult } = useAgentStream(runner);
  *
  *   return (
  *     <>
@@ -35,9 +35,9 @@
  * ```
  */
 import { useCallback, useRef, useState } from 'react';
-import type { AgentStreamEvent } from 'agentfootprint';
+import type { AgentStreamEvent } from './events';
 
-/** Minimum shape from agentfootprint — duck-typed so we don't force an install. */
+/** Callback runner. Wrap subscription-based agents with streamRunner(). */
 export interface StreamableRunner {
   run(
     input: string,
@@ -47,7 +47,11 @@ export interface StreamableRunner {
       onEvent?: (event: AgentStreamEvent) => void;
     },
   ): Promise<unknown>;
-  resume?(input: unknown): Promise<unknown>;
+  resume?(input: unknown, options?: { signal?: AbortSignal; onEvent?: (event: AgentStreamEvent) => void }): Promise<unknown>;
+  /** Leave the active question visible until an answer or an explicit reset. */
+  awaitingInput?(): boolean;
+  /** Drop the question and release resources owned by the paused turn. */
+  clearPending?(): void | Promise<void>;
   getNarrative?(): string[];
   getNarrativeEntries?(): unknown[];
   getSnapshot?(options?: { redact?: boolean }): unknown;
@@ -87,14 +91,14 @@ export interface UseAgentStreamOptions {
    */
   readonly onEvent?: (event: AgentStreamEvent) => void;
   /**
-   * When `true` (default), redacted snapshots are captured. Set to `false`
-   * only when the caller needs raw state and has no redaction policy set.
+   * Request redaction by default. A runner can ignore this option.
+   * Check the result against your own policy before sharing a trace.
    */
   readonly redactSnapshot?: boolean;
 }
 
 export interface UseAgentStreamReturn {
-  /** Send a user message. Idempotent while a turn is running (second call is a no-op). */
+  /** A second message is ignored during a turn or while the native agent awaits an answer. */
   readonly send: (message: string) => Promise<void>;
   /** Resume a paused turn with the human's input. */
   readonly resume: (input: unknown) => Promise<void>;
@@ -164,6 +168,7 @@ export function useAgentStream(
 
   // refs so callers don't need to memoize options; values used inside async
   // closures are always the latest without re-creating the callbacks.
+  const generation = useRef(0);
   const inFlightRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const optsRef = useRef(options);
@@ -180,6 +185,7 @@ export function useAgentStream(
 
       inFlightRef.current = true;
       const startMs = Date.now();
+      const issued = generation.current;
 
       setStreaming('');
       setEvents([]);
@@ -189,6 +195,12 @@ export function useAgentStream(
 
       try {
         const result = (await operation()) as AgentTurnResult;
+        if (generation.current !== issued) return;
+        if (typeof result?.content !== 'string') {
+          throw new TypeError(
+            'StreamableRunner must return a result with string content. Wrap subscription-based agents with streamRunner().',
+          );
+        }
         const durationMs = Date.now() - startMs;
         const captured = captureTurn(
           runner,
@@ -204,42 +216,44 @@ export function useAgentStream(
           setStatus('done');
         }
       } catch (err) {
+        if (generation.current !== issued) return;
         setError(err instanceof Error ? err : new Error(String(err)));
         setStatus('error');
       } finally {
-        inFlightRef.current = false;
-        abortRef.current = null;
-        // Clear the streaming buffer — the final content lives in
-        // lastResult.content, and leaving partial tokens behind would
-        // confuse UIs that render both. Events persist until the next
-        // send() (cleared at the top of runTurn).
-        setStreaming('');
+        if (generation.current === issued) {
+          inFlightRef.current = false;
+          abortRef.current = null;
+          // A retired request must not clear the next turn.
+          setStreaming('');
+        }
       }
     },
     [runner],
   );
 
-  const send = useCallback(
-    (message: string) => {
-      const controller = new AbortController();
-      abortRef.current = controller;
-      return runTurn(() =>
-        runner!.run(message, {
+  const dispatch = useCallback(
+    (invoke: (options: NonNullable<Parameters<StreamableRunner['run']>[1]>) => Promise<unknown>) =>
+      runTurn(() => {
+        const controller = new AbortController();
+        abortRef.current = controller;
+        return invoke({
           signal: controller.signal,
-          onEvent: (e) => {
-            // Per-turn events accumulator + streaming token buffer.
-            // Call the optional user handler after our state updates so
-            // user code observes the same events we expose.
-            if (e.type === 'token') {
-              setStreaming((prev) => prev + e.content);
-            }
-            setEvents((prev) => [...prev, e]);
-            optsRef.current?.onEvent?.(e);
+          onEvent: (event) => {
+            if (controller.signal.aborted || abortRef.current !== controller) return;
+            if (event.type === 'token') setStreaming((prev) => prev + event.content);
+            setEvents((prev) => [...prev, event]);
+            optsRef.current?.onEvent?.(event);
           },
-        }),
-      );
-    },
-    [runner, runTurn],
+        });
+      }),
+    [runTurn],
+  );
+
+  const send = useCallback(
+    (message: string) => runner?.awaitingInput?.()
+      ? Promise.resolve()
+      : dispatch(options => runner!.run(message, options)),
+    [runner, dispatch],
   );
 
   const resume = useCallback(
@@ -249,9 +263,9 @@ export function useAgentStream(
         setStatus('error');
         return Promise.resolve();
       }
-      return runTurn(() => runner.resume!(input));
+      return dispatch(options => runner.resume!(input, options));
     },
-    [runner, runTurn],
+    [runner, dispatch],
   );
 
   const cancel = useCallback(() => {
@@ -259,6 +273,7 @@ export function useAgentStream(
   }, []);
 
   const reset = useCallback(() => {
+    const issued = ++generation.current;
     abortRef.current?.abort();
     inFlightRef.current = false;
     abortRef.current = null;
@@ -268,7 +283,12 @@ export function useAgentStream(
     setLastResult(null);
     setPauseQuestion(null);
     setError(null);
-  }, []);
+    runner?.clearPending?.()?.catch((err: unknown) => {
+      if (generation.current !== issued) return;
+      setError(err instanceof Error ? err : new Error(String(err)));
+      setStatus('error');
+    });
+  }, [runner]);
 
   return {
     send,

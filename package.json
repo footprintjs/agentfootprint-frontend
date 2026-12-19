@@ -1,6 +1,6 @@
 {
   "name": "agentfootprint-frontend",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "React streaming hooks for agentfootprint runners: turn state, token updates, cancellation and pause/resume through the /react entry.",
   "license": "MIT",
   "author": "Sanjay Krishna Anbalagan",
@@ -30,8 +30,9 @@
     "watch": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest --watch",
-    "typecheck": "tsc --noEmit",
-    "format:fix": "prettier --write 'src/**/*.{ts,tsx}' 'test/**/*.{ts,tsx}'"
+    "typecheck": "tsc --noEmit -p test/tsconfig.json",
+    "format:fix": "prettier --write 'src/**/*.{ts,tsx}' 'test/**/*.{ts,tsx}'",
+    "check:package": "node test/pack.mjs"
   },
   "files": [
     "dist/**/*",
@@ -66,13 +67,15 @@
   "devDependencies": {
     "@testing-library/react": "^16.1.0",
     "@types/react": "^19.0.0",
-    "agentfootprint": "^1.10.0",
+    "agentfootprint": "21.9.0",
     "jsdom": "^25.0.0",
     "prettier": "^3.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tsup": "^8.0.0",
     "typescript": "~5.4.5",
-    "vitest": "^2.0.0"
+    "vitest": "^2.0.0",
+    "footprintjs": "15.1.0",
+    "foottrace": "3.5.0"
   }
 }
