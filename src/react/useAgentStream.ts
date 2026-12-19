@@ -37,7 +37,7 @@
 import { useCallback, useRef, useState } from 'react';
 import type { AgentStreamEvent } from './events';
 
-/** Minimum shape from agentfootprint — duck-typed so we don't force an install. */
+/** Callback runner. Wrap subscription-based agents with streamRunner(). */
 export interface StreamableRunner {
   run(
     input: string,
@@ -91,8 +91,8 @@ export interface UseAgentStreamOptions {
    */
   readonly onEvent?: (event: AgentStreamEvent) => void;
   /**
-   * When `true` (default), redacted snapshots are captured. Set to `false`
-   * only when the caller needs raw state and has no redaction policy set.
+   * Request redaction by default. A runner can ignore this option.
+   * Check the result against your own policy before sharing a trace.
    */
   readonly redactSnapshot?: boolean;
 }
@@ -196,6 +196,11 @@ export function useAgentStream(
       try {
         const result = (await operation()) as AgentTurnResult;
         if (generation.current !== issued) return;
+        if (typeof result?.content !== 'string') {
+          throw new TypeError(
+            'StreamableRunner must return a result with string content. Wrap subscription-based agents with streamRunner().',
+          );
+        }
         const durationMs = Date.now() - startMs;
         const captured = captureTurn(
           runner,
@@ -234,7 +239,7 @@ export function useAgentStream(
         return invoke({
           signal: controller.signal,
           onEvent: (event) => {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || abortRef.current !== controller) return;
             if (event.type === 'token') setStreaming((prev) => prev + event.content);
             setEvents((prev) => [...prev, event]);
             optsRef.current?.onEvent?.(event);

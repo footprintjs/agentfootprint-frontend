@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0]
+
+### Added
+
+- Use `streamRunner(agent)` for native subscriptions, string answers and paused turns. Each adapter serves one dedicated conversation. Reset waits for native cleanup before a new turn starts.
+
+### Fixed
+
+- The React entry exports its own callback event type, preserving the nine AgentFootprint 1.10.0 event variants with peers that no longer export that type.
+- A callback result missing a string `content` field now reports an error. A late result after reset cannot replace the current turn.
+
 ## [0.1.0] - 2026-04-18
 
 ### Added
